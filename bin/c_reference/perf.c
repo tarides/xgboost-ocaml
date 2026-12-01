@@ -6,8 +6,9 @@
  *   W2  train large     (1M x 100, 100 iters, binary:logistic, hist)
  *   W3  batch predict   (1M-row predict on a W2-style model)
  *   W4  online predict  (100k single-row predict on a W2-style model)
- *   W5  dmatrix dense   (XGDMatrixCreateFromMat at user-supplied size)
- *   W6  dmatrix csr     (XGDMatrixCreateFromCSREx at user-supplied size, density)
+ *   W5  dmatrix dense   (XGDMatrixCreateFromDense at user-supplied size)
+ *   W6  dmatrix csr     (XGDMatrixCreateFromCSR at user-supplied size, density)
+ *   G3  FFI round trip  (XGBoostVersion called --iters times)
  *
  * Output is one CSV line per run on stdout, header on the first line:
  *   workload,rows,cols,iters,density,repeat,min_ms,mean_ms,max_ms

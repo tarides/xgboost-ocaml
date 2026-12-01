@@ -390,9 +390,9 @@ end
 
 ## Architecture
 
-The binding is three layers, mirroring the methodology synthesised in
-[architecture.md](architecture.md) (a playbook from the sibling
-blocksci-ocaml project):
+The binding is three layers; [architecture.md](architecture.md)
+explains the design, the lifetime rules, the tests and the benchmark
+method in detail:
 
 ```
   ┌───────────────────────────────────────────┐
@@ -487,7 +487,7 @@ The test suite includes:
 xgboost-ocaml/
 ├── README.md           — this file
 ├── BENCH.md            — bench grid + per-phase numbers
-├── architecture.md     — methodology playbook (synthesised)
+├── architecture.md     — design, lifetimes, testing, benchmarking
 ├── src/
 │   ├── bindings/       — ctypes static stubs (internal): common/
 │   │                     descriptions, system/ and vendored/ libraries
@@ -510,7 +510,7 @@ xgboost-ocaml/
 ## Contributing
 
 Open issues and PRs welcome. The methodology to add a new binding is
-documented in [architecture.md](architecture.md) — the short version
+documented in [architecture.md](architecture.md#7-adding-a-binding) — the short version
 is: bind the C function, surface it in the public API, add an
 alcotest test plus a qcheck property, extend the bench harness if
 it's on a hot path. The plan-vs-reality audit lives in

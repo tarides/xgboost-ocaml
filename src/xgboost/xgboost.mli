@@ -33,7 +33,7 @@ module DMatrix : sig
       A [DMatrix.t] owns a libxgboost handle and pins back-references to
       the source Bigarrays (or other OCaml data) for the lifetime of the
       handle. Freeing happens deterministically via {!free} or {!with_},
-      and as a safety net via {!Gc.finalise_last}. Double-free is safe. *)
+      and as a safety net via [Gc.finalise_last]. Double-free is safe. *)
 
   type t
 

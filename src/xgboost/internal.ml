@@ -5,8 +5,8 @@ module F = Xgboost_bindings.C.Functions
 open Ctypes
 
 (* The C ABI uses [void*] for both DMatrixHandle and BoosterHandle. We
- * keep them as a single OCaml type (unit ptr) and rely on phantom type
- * tags in the higher layers to keep them apart. *)
+ * keep both as [unit ptr] here; the distinct record types [Dmatrix.t]
+ * and [Booster.t] keep them apart in the public API. *)
 type dmatrix_handle = unit ptr
 type booster_handle = unit ptr
 

@@ -1,7 +1,7 @@
 (* Booster — high-level OCaml interface to libxgboost's gradient-boosting
  * model.
  *
- * Lifetime rules (see architecture plan):
+ * Lifetime rules (see architecture.md, "Handles and the GC"):
  *   - Functions pass [t.handle], a raw pointer, to C. If the caller holds
  *     no other reference to [t], the record can be unreachable before the
  *     call, and a GC there runs the finaliser, which frees the booster
