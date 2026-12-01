@@ -13,28 +13,31 @@ in the cell, not silently omitted).
 | W2 | Train large — `binary:logistic`, `tree_method=hist` | 1M × 100, 100 iters | amortised throughput |
 | W3 | Batch predict — single `XGBoosterPredict` | 1M rows | output marshalling |
 | W4 | Online predict — 100k single-row in tight loop | 100k × 100 | per-call FFI overhead |
-| W5 | DMatrix-from-dense via `XGDMatrixCreateFromMat` | 100k × 100 | dense ingestion |
-| W6 | DMatrix-from-CSR via `XGDMatrixCreateFromCSREx` | 100k × 100, 5% density | sparse ingestion |
-| W7 | (Phase 3) Streaming external memory | 10M rows × 100, 100 batches | iterator + cache page-in |
-| W8 | (Phase 3) `predict_dense` in-place vs DMatrix-then-predict | 1M × 100 | DMatrix construction tax |
+| W5 | DMatrix-from-dense via `XGDMatrixCreateFromDense` | 100k × 100 | dense ingestion |
+| W6 | DMatrix-from-CSR via `XGDMatrixCreateFromCSR` | 100k × 100, 5% density | sparse ingestion |
+| W7 | Streaming construction via `DMatrix.of_iterator` (layer C only) | 1M × 50, 50 batches | iterator + per-batch JSON |
+| W9 | In-place `predict_dense`, to compare with W3 (layer C only) | 1M × 100 | DMatrix construction tax |
+
+`G3` (C reference and layer B only) calls `XGBoostVersion` 10⁷ times to
+measure the cost of one FFI round trip; see
+[architecture.md](../architecture.md#from-ratios-to-causes-g1g4).
+`bench/xgboost/perf_scale.ml` is a separate, single-shot scale check
+(1 M to 50 M rows); its numbers are in [BENCH.md](../BENCH.md).
 
 ## Layers
 
 | Layer | Path | Built by |
 |-------|------|----------|
 | C reference (ceiling) | `bin/c_reference/perf` | `make -C bin/c_reference` |
-| OCaml low-level (layer B) | `bench/bindings/perf.exe` | `dune build bench/bindings` (Phase 1) |
-| OCaml high-level (layer C) | `bench/xgboost/perf.exe` | `dune build bench/xgboost` (Phase 2) |
-| Python xgboost (peer floor) | `bench/python/perf.py` | `pip install xgboost==3.0.0` |
+| OCaml low-level (layer B) | `bench/bindings/perf.exe` | `opam exec -- dune build bench/bindings` |
+| OCaml high-level (layer C) | `bench/xgboost/perf.exe` | `opam exec -- dune build bench/xgboost` |
+| Python xgboost (peer floor) | `bench/python/perf.py` | `xgboost==3.0.0` and `numpy` in `bench/python/.venv` |
 
 ## Cache regime
 
 **Warm by default.** XGBoost workloads are compute-bound, not I/O-bound; cold
 caches measure mmap'd-model load, which is once-per-session. The harness does
-a warm-up call before timing wherever ambiguity exists.
-
-W2 is also reported cold (drop caches between runs) once for completeness, in
-`bench/results/<sha>-W2-cold.csv`. Everything else: warm.
+warm-up runs (`--warmup`, default 1) before timing.
 
 ## Acceptance per workload
 
@@ -42,32 +45,40 @@ OCaml high-level (layer C) overhead vs C reference:
 
 | Workload class | Target |
 |----------------|--------|
-| Heavy training (W1, W2, W7) | < 10% |
-| Prediction (W3, W4, W8) | < 30% |
+| Heavy training (W1, W2) | < 10% |
+| Prediction (W3, W4) | < 30% |
 | Ingestion (W5, W6) | diagnostic only — no fixed target |
+| Layer C only (W7, W9) | diagnostic only — no C reference to compare with |
 
 Targets that fail at any phase block the gate to the next phase. Failures are
-investigated via the G1–G4 decomposition (see `architecture.md` §6.3) before
+investigated via the G1–G4 decomposition (see
+[architecture.md](../architecture.md#from-ratios-to-causes-g1g4)) before
 optimisation work begins.
 
 ## Reproducing
 
-Quick run, all workloads, default sizes:
+Build the C reference and the OCaml harnesses, then run one workload from
+every layer (default sizes):
 
-```
+```sh
 make -C bin/c_reference
-./scripts/run-bench.sh c
+opam exec -- dune build bench
+
+OMP_NUM_THREADS=4 ./bin/c_reference/perf --workload W3 --repeat 5 --warmup 2
+OMP_NUM_THREADS=4 opam exec -- dune exec bench/bindings/perf.exe -- --workload W3 --repeat 5 --warmup 2
+OMP_NUM_THREADS=4 opam exec -- dune exec bench/xgboost/perf.exe -- --workload W3 --repeat 5 --warmup 2
+OMP_NUM_THREADS=4 bench/python/.venv/bin/python bench/python/perf.py --workload W3 --repeat 5 --warmup 2
 ```
 
-Specific workload at custom size:
+Sizes can be overridden, for example:
 
-```
+```sh
 ./bin/c_reference/perf --workload W2 --rows 1000000 --cols 100 --iters 100 --repeat 5
 ```
 
-Each run emits a single CSV line on stdout with `min_ms`, `mean_ms`, `max_ms`
-over the repeats. Headers are suppressed when `NO_HEADER=1`. Aggregated
-results land in `bench/results/<git-sha>.csv`.
+Each run prints a CSV header (suppressed when `NO_HEADER=1`) and one line
+with `min_ms`, `mean_ms` and `max_ms` over the repeats. `bench/results/` is ignored by git except for its
+`.gitkeep`; redirect the output there to keep runs.
 
 ## Ground rules
 

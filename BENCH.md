@@ -12,7 +12,7 @@ Validates that the binding survives at the data sizes downstream
 blockchain pipelines need (50–80 M rows × ~36 cols, see
 `tarides/BlockSci`#67 / #71). Single-shot run, not a perf gate.
 
-Run on `blocksci-bench` (Hetzner FSN1-DC18, EPYC 7502P 32c/64t,
+Run on a dedicated benchmark server (AMD EPYC 7502P 32c/64t,
 512 GB RAM, 2× 894 GB NVMe RAID, Ubuntu 24.04, libxgboost 3.0.0
 from the upstream Python wheel, `OMP_NUM_THREADS=32`). Synthetic CSR
 data at ~50% density for 1 M / 10 M (in-memory), dense streaming

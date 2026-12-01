@@ -1,4 +1,8 @@
-(* Function-level bindings for libxgboost (Phase 1 happy-path subset).
+(* Function-level bindings for libxgboost.
+ *
+ * Bind only functions that every supported libxgboost (>= 3.0) exports:
+ * a stub naming a symbol removed upstream does not compile. The streaming
+ * entry points are bound in src/xgboost/streaming.ml, through libffi.
  *
  * Every C call returns [int] (0=ok, -1=err). The error message is
  * recovered via XGBGetLastError on the caller side. NULL out-pointers
@@ -6,7 +10,7 @@
  *
  * Handles (DMatrixHandle, BoosterHandle) are typedef'd to [void*] in
  * c_api.h. We expose them as [unit ptr] here; the high-level OCaml API
- * wraps them in record types with phantom-distinguished tags.
+ * wraps them in distinct record types ([DMatrix.t], [Booster.t]).
  *)
 
 open Ctypes
@@ -18,7 +22,8 @@ module Functions (F : Ctypes.FOREIGN) = struct
   let bst_ulong = uint64_t
 
   (* Both DMatrixHandle and BoosterHandle are [void*]. We use [ptr void] for
-     both; the high-level API recovers safety via phantom typing. *)
+     both; the high-level API keeps them apart with distinct record
+     types. *)
   let dmatrix_handle = ptr void
   let booster_handle = ptr void
 
