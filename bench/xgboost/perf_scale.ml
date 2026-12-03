@@ -1,7 +1,7 @@
 (* Scale-validation harness — closes issue #1.
  *
- * Validates that xgboost-ocaml survives at the data sizes downstream
- * blockchain pipelines need (50M+ rows × ~36 cols). Three scales:
+ * Validates that xgboost-ocaml survives at 50M+ rows × ~36 cols.
+ * Three scales:
  *
  *   1M   × 36, ~50% sparsity   — DMatrix.of_csr (in-memory)
  *   10M  × 36, ~50% sparsity   — DMatrix.of_csr (in-memory)
@@ -105,6 +105,12 @@ let parse_args () =
 (* ---------- timing + RSS ---------- *)
 
 let now_ns () = Mtime_clock.now () |> Mtime.to_uint64_ns
+
+(* Keeps [x] alive up to this point (and its computation from being
+   dropped). A call to a never-inlined function works on every OCaml
+   version; [ignore (Sys.opaque_identity x)] alone is deleted by
+   OCaml < 4.13 (see Xgboost.Internal.keep_alive). *)
+let[@inline never] keep_alive x = ignore (Sys.opaque_identity x)
 let elapsed_ns since = Int64.sub (now_ns ()) since
 let to_ms_f ns = Int64.to_float ns /. 1e6
 
@@ -329,13 +335,13 @@ let run_in_memory ~scale ~(o : opts) =
     for i = 0 to Array1.dim preds - 1 do s := !s +. preds.{i} done;
     !s
   in
-  ignore (Sys.opaque_identity _sink);
+  keep_alive _sink;
   log_verbose o.verbose "[%s] predict_dense 100k: %.1f ms"
     (scale_to_string scale) (to_ms_f predict_ns);
 
   Xgboost.Booster.free bst;
   Xgboost.DMatrix.free dtrain;
-  ignore (Sys.opaque_identity (indptr, indices, data, labels, pm));
+  keep_alive (indptr, indices, data, labels, pm);
   {
     scale;
     rows;
@@ -427,7 +433,7 @@ let run_external_memory ~(o : opts) =
     for i = 0 to Array1.dim preds - 1 do s := !s +. preds.{i} done;
     !s
   in
-  ignore (Sys.opaque_identity _sink);
+  keep_alive _sink;
 
   let cache_bytes = dir_size_bytes cache_dir in
   log_verbose o.verbose "[50M] predict_dense 100k: %.1f ms; cache dir %.2f GiB"
@@ -435,7 +441,7 @@ let run_external_memory ~(o : opts) =
 
   Xgboost.Booster.free bst;
   Xgboost.DMatrix.free dtrain;
-  ignore (Sys.opaque_identity pm);
+  keep_alive pm;
   {
     scale;
     rows;

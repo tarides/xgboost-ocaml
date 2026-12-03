@@ -83,6 +83,12 @@ let apply_defaults o =
 (* ---------- timing ---------- *)
 
 let now_ns () = Mtime_clock.now () |> Mtime.to_uint64_ns
+
+(* Keeps [x] alive up to this point (and its computation from being
+   dropped). A call to a never-inlined function works on every OCaml
+   version; [ignore (Sys.opaque_identity x)] alone is deleted by
+   OCaml < 4.13 (see Xgboost.Internal.keep_alive). *)
+let[@inline never] keep_alive x = ignore (Sys.opaque_identity x)
 let elapsed_ns since = Int64.sub (now_ns ()) since
 let to_ms_f ns = Int64.to_float ns /. 1e6
 
@@ -176,7 +182,7 @@ let run_W1 o =
   let elapsed = elapsed_ns t0 in
   Xgboost.Booster.free bst;
   Xgboost.DMatrix.free dtrain;
-  ignore (Sys.opaque_identity (m, labels));
+  keep_alive (m, labels);
   elapsed
 
 let run_W2 o =
@@ -201,7 +207,7 @@ let run_W2 o =
   let elapsed = elapsed_ns t0 in
   Xgboost.Booster.free bst;
   Xgboost.DMatrix.free dtrain;
-  ignore (Sys.opaque_identity (m, labels));
+  keep_alive (m, labels);
   elapsed
 
 let run_W3 o =
@@ -221,12 +227,12 @@ let run_W3 o =
     sink := !sink +. preds.{i}
   done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
 
   Xgboost.DMatrix.free dpred;
   Xgboost.DMatrix.free dtrain;
   Xgboost.Booster.free bst;
-  ignore (Sys.opaque_identity (m, labels, pm));
+  keep_alive (m, labels, pm);
   elapsed
 
 let run_W4 o =
@@ -235,29 +241,30 @@ let run_W4 o =
   in
   let n_pred = min o.rows 100_000 in
   prng_state := Int32.logxor o.seed 0xA5A5A5A5l;
-  let prow_buf = big2 ~rows:1 ~cols:o.cols in
+  (* Row 0 is the warm-up row; rows 1..n_pred are predicted in the timed
+     loop. Generated up front so the timed region holds no PRNG work. *)
+  let prows = big2 ~rows:(n_pred + 1) ~cols:o.cols in
+  fill2 prows;
 
   (* warmup predict outside the timed region *)
-  for c = 0 to o.cols - 1 do prow_buf.{0, c} <- next_uniform () done;
-  (let d1 = Xgboost.DMatrix.of_bigarray2 prow_buf in
+  (let d1 = Xgboost.DMatrix.of_bigarray2 (Array2.sub_left prows 0 1) in
    ignore (Xgboost.Booster.predict bst d1);
    Xgboost.DMatrix.free d1);
 
   let sink = ref 0.0 in
   let t0 = now_ns () in
-  for _ = 0 to n_pred - 1 do
-    for c = 0 to o.cols - 1 do prow_buf.{0, c} <- next_uniform () done;
-    let d1 = Xgboost.DMatrix.of_bigarray2 prow_buf in
+  for i = 1 to n_pred do
+    let d1 = Xgboost.DMatrix.of_bigarray2 (Array2.sub_left prows i 1) in
     let p = Xgboost.Booster.predict bst d1 in
     sink := !sink +. p.{0};
     Xgboost.DMatrix.free d1
   done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
 
   Xgboost.DMatrix.free dtrain;
   Xgboost.Booster.free bst;
-  ignore (Sys.opaque_identity (m, labels, prow_buf));
+  keep_alive (m, labels, prows);
   elapsed
 
 let run_W5 o =
@@ -268,7 +275,7 @@ let run_W5 o =
   let d = Xgboost.DMatrix.of_bigarray2 m in
   let elapsed = elapsed_ns t0 in
   Xgboost.DMatrix.free d;
-  ignore (Sys.opaque_identity m);
+  keep_alive m;
   elapsed
 
 let run_W6 o =
@@ -299,7 +306,7 @@ let run_W6 o =
   in
   let elapsed = elapsed_ns t0 in
   Xgboost.DMatrix.free d;
-  ignore (Sys.opaque_identity (indptr, indices_buf, data_buf));
+  keep_alive (indptr, indices_buf, data_buf);
   elapsed
 
 (* W7: streaming-iterator construction.
@@ -347,7 +354,7 @@ let run_W7 o =
   let d = Xgboost.DMatrix.of_iterator ~next ~reset () in
   let elapsed = elapsed_ns t0 in
   Xgboost.DMatrix.free d;
-  ignore (Sys.opaque_identity (m_full, labels_full));
+  keep_alive (m_full, labels_full);
   elapsed
 
 (* W9: in-place predict vs predict-through-DMatrix.
@@ -368,11 +375,11 @@ let run_W9 o =
   let sink = ref 0.0 in
   for i = 0 to n - 1 do sink := !sink +. preds.{i} done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
 
   Xgboost.DMatrix.free dtrain;
   Xgboost.Booster.free bst;
-  ignore (Sys.opaque_identity (m, labels, pm));
+  keep_alive (m, labels, pm);
   elapsed
 
 let workloads =

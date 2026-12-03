@@ -12,7 +12,7 @@ in the cell, not silently omitted).
 | W1 | Train tiny — `reg:squarederror` | 1k × 50, 100 iters | per-iter overhead |
 | W2 | Train large — `binary:logistic`, `tree_method=hist` | 1M × 100, 100 iters | amortised throughput |
 | W3 | Batch predict — single `XGBoosterPredict` | 1M rows | output marshalling |
-| W4 | Online predict — 100k single-row in tight loop | 100k × 100 | per-call FFI overhead |
+| W4 | Online predict — 100k single-row in tight loop (rows generated before the timer) | 100k × 100 | per-call FFI overhead |
 | W5 | DMatrix-from-dense via `XGDMatrixCreateFromDense` | 100k × 100 | dense ingestion |
 | W6 | DMatrix-from-CSR via `XGDMatrixCreateFromCSR` | 100k × 100, 5% density | sparse ingestion |
 | W7 | Streaming construction via `DMatrix.of_iterator` (layer C only) | 1M × 50, 50 batches | iterator + per-batch JSON |
@@ -57,17 +57,24 @@ optimisation work begins.
 
 ## Reproducing
 
-Build the C reference and the OCaml harnesses, then run one workload from
-every layer (default sizes):
+Build the C reference and the OCaml harnesses, then run the whole grid
+(every workload on every layer that has it, three rounds, with the sizes
+BENCH.md reports):
 
 ```sh
 make -C bin/c_reference
 opam exec -- dune build bench
+sh bench/grid.sh          # THREADS, ROUNDS, OUT, PYTHON: see the script
+```
 
-OMP_NUM_THREADS=4 ./bin/c_reference/perf --workload W3 --repeat 5 --warmup 2
-OMP_NUM_THREADS=4 opam exec -- dune exec bench/bindings/perf.exe -- --workload W3 --repeat 5 --warmup 2
-OMP_NUM_THREADS=4 opam exec -- dune exec bench/xgboost/perf.exe -- --workload W3 --repeat 5 --warmup 2
-OMP_NUM_THREADS=4 bench/python/.venv/bin/python bench/python/perf.py --workload W3 --repeat 5 --warmup 2
+To run one workload from every layer (default sizes):
+
+```sh
+export OMP_NUM_THREADS=4
+taskset -c 0-3 ./bin/c_reference/perf --workload W3 --repeat 5 --warmup 2
+taskset -c 0-3 ./_build/default/bench/bindings/perf.exe --workload W3 --repeat 5 --warmup 2
+taskset -c 0-3 ./_build/default/bench/xgboost/perf.exe --workload W3 --repeat 5 --warmup 2
+taskset -c 0-3 bench/python/.venv/bin/python bench/python/perf.py --workload W3 --repeat 5 --warmup 2
 ```
 
 Sizes can be overridden, for example:
@@ -82,6 +89,10 @@ with `min_ms`, `mean_ms` and `max_ms` over the repeats. `bench/results/` is igno
 
 ## Ground rules
 
+- **Pinned threads**: run with `OMP_NUM_THREADS=N` and pin the process to N
+  cores (`taskset -c 0-(N-1)` on Linux). Unpinned, the scheduler's thread
+  placement alone moved W1 by about 20% at 4 threads on a 64-thread server,
+  more than any binding overhead being measured.
 - **Repeat count**: `--repeat 5` minimum; the lowest minimum-of-5 is the
   reported number, mean and max are diagnostic.
 - **Stable variance**: numbers must be within 2% of the median across 5 runs

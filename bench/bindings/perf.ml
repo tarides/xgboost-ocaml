@@ -88,6 +88,12 @@ let apply_defaults o =
 
 let now_ns () = Mtime_clock.now () |> Mtime.to_uint64_ns
 
+(* Keeps [x] alive up to this point (and its computation from being
+   dropped). A call to a never-inlined function works on every OCaml
+   version; [ignore (Sys.opaque_identity x)] alone is deleted by
+   OCaml < 4.13 (see Xgboost.Internal.keep_alive). *)
+let[@inline never] keep_alive x = ignore (Sys.opaque_identity x)
+
 let elapsed_ns since =
   let now = now_ns () in
   Int64.sub now since
@@ -224,7 +230,7 @@ let run_W1 o =
   xgb_ok (F.xgbooster_free bst);
   xgb_ok (F.xgdmatrix_free dtrain);
   (* keep [m] and [labels] alive across the timed region *)
-  ignore (Sys.opaque_identity (m, labels));
+  keep_alive (m, labels);
   elapsed
 
 let run_W2 o =
@@ -253,7 +259,7 @@ let run_W2 o =
 
   xgb_ok (F.xgbooster_free bst);
   xgb_ok (F.xgdmatrix_free dtrain);
-  ignore (Sys.opaque_identity (m, labels));
+  keep_alive (m, labels);
   elapsed
 
 let run_W3 o =
@@ -269,20 +275,23 @@ let run_W3 o =
   let t0 = now_ns () in
   xgb_ok
     (F.xgbooster_predict bst dpred 0 (uint_v 0) 0 out_len out_result);
-  (* touch the borrowed output to defeat any lazy materialisation *)
+  (* Touch the borrowed output to defeat any lazy materialisation. Read
+     it through a Bigarray view, as layer C does: a ctypes dereference
+     per element costs about 2 ms per 100k rows, which would be charged
+     to the binding. *)
   let n = Unsigned.UInt64.to_int !@out_len in
-  let outp = !@out_result in
+  let out = bigarray_of_ptr array1 n Bigarray.float32 !@out_result in
   let sink = ref 0.0 in
   for i = 0 to n - 1 do
-    sink := !sink +. !@(outp +@ i)
+    sink := !sink +. out.{i}
   done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
 
   xgb_ok (F.xgdmatrix_free dpred);
   xgb_ok (F.xgdmatrix_free dtrain);
   xgb_ok (F.xgbooster_free bst);
-  ignore (Sys.opaque_identity (m, labels, pm));
+  keep_alive (m, labels, pm);
   elapsed
 
 let run_W4 o =
@@ -290,15 +299,17 @@ let run_W4 o =
 
   let n_pred = min o.rows 100_000 in
   prng_state := Int32.logxor o.seed 0xA5A5A5A5l;
-  let prow = big1 o.cols in
+  (* Row 0 is the warm-up row; rows 1..n_pred are predicted in the timed
+     loop. Generated up front so the timed region holds no PRNG work. *)
+  let prows = big2 ~rows:(n_pred + 1) ~cols:o.cols in
+  fill2 prows;
 
   (* warm: run one predict outside the timed loop *)
-  for c = 0 to o.cols - 1 do prow.{c} <- next_uniform () done;
   let _ =
     let dh = allocate F.dmatrix_handle null in
     xgb_ok
       (F.xgdmatrix_create_from_mat
-         (bigarray_start array1 prow)
+         (bigarray_start array2 (Bigarray.Array2.sub_left prows 0 1))
          (ulong 1) (ulong o.cols) Float.nan dh);
     let d = !@dh in
     let ol = allocate uint64_t Unsigned.UInt64.zero in
@@ -309,12 +320,11 @@ let run_W4 o =
 
   let sink = ref 0.0 in
   let t0 = now_ns () in
-  for _ = 0 to n_pred - 1 do
-    for c = 0 to o.cols - 1 do prow.{c} <- next_uniform () done;
+  for i = 1 to n_pred do
     let dh = allocate F.dmatrix_handle null in
     xgb_ok
       (F.xgdmatrix_create_from_mat
-         (bigarray_start array1 prow)
+         (bigarray_start array2 (Bigarray.Array2.sub_left prows i 1))
          (ulong 1) (ulong o.cols) Float.nan dh);
     let d = !@dh in
     let ol = allocate uint64_t Unsigned.UInt64.zero in
@@ -325,11 +335,11 @@ let run_W4 o =
     xgb_ok (F.xgdmatrix_free d)
   done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
 
   xgb_ok (F.xgdmatrix_free dtrain);
   xgb_ok (F.xgbooster_free bst);
-  ignore (Sys.opaque_identity (m, labels, prow));
+  keep_alive (m, labels, prows);
   elapsed
 
 (* Build a JSON __array_interface__ string for a Bigarray buffer.
@@ -362,7 +372,7 @@ let run_W5 o =
   xgb_ok (F.xgdmatrix_create_from_dense json config dmat_out);
   let elapsed = elapsed_ns t0 in
   xgb_ok (F.xgdmatrix_free !@dmat_out);
-  ignore (Sys.opaque_identity m);
+  keep_alive m;
   elapsed
 
 let run_W6 o =
@@ -414,7 +424,7 @@ let run_W6 o =
        json_indptr json_indices json_values (ulong o.cols) config dmat_out);
   let elapsed = elapsed_ns t0 in
   xgb_ok (F.xgdmatrix_free !@dmat_out);
-  ignore (Sys.opaque_identity (indptr, indices_buf, values_buf));
+  keep_alive (indptr, indices_buf, values_buf);
   elapsed
 
 (* ---------- G3: FFI roundtrip microbench ----------
@@ -432,7 +442,7 @@ let run_G3 o =
     sink := !@major
   done;
   let elapsed = elapsed_ns t0 in
-  ignore (Sys.opaque_identity !sink);
+  keep_alive !sink;
   elapsed
 
 let workloads =

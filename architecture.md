@@ -8,10 +8,7 @@ binding to a C library, as much as for contributors.
 The [README](README.md) covers installation and the API;
 [BENCH.md](BENCH.md) has the measured numbers. This document explains
 why the code is shaped the way it is and points to the files that do
-the work. The method (tests that compare every layer with the same
-reference, a benchmark grid with C and Python references, breaking a
-slowdown down before optimising) was first worked out for blocksci-ocaml,
-a sibling binding to the BlockSci blockchain-analysis engine.
+the work.
 
 ## Contents
 
@@ -297,7 +294,10 @@ never left out: an empty cell is where a binding hides its cost.
 
 All harnesses generate the same data with the same xorshift generator,
 run warm-up iterations, then report the minimum of N timed repeats, with
-a warm cache and a fixed `OMP_NUM_THREADS`. The targets are layer C
+a warm cache and a fixed `OMP_NUM_THREADS`, pinned to as many cores
+(`bench/grid.sh` runs the whole grid that way). Only work that belongs
+to the measured call is inside the timer: input rows, for instance, are
+generated before it. The targets are layer C
 within 10% of C on training and within 30% on prediction; ingestion is
 measured but has no target. `bench/xgboost/perf_scale.ml` checks, once,
 that the binding holds up at 1 M to 50 M rows.
@@ -334,13 +334,21 @@ needed.
   (25.8 ms to 4.7 ms). The Python peer pointed the way: it was already
   faster than the C reference.
 - **W5, dense ingestion**: the same comparison showed that the C
-  reference itself used the slower legacy entry point. Both the
-  reference and `DMatrix.of_bigarray2` moved to
-  `XGDMatrixCreateFromDense`.
+  reference itself used the slower legacy entry point. The reference's
+  W5 and `DMatrix.of_bigarray2` moved to `XGDMatrixCreateFromDense`.
 - **W4, single-row prediction**, slowed down after that change, because
-  building a JSON string per call costs more than a pointer. The numbers
-  showed that `predict_dense`, which skips the DMatrix entirely, is the
-  right path for that pattern, and the README recommends it.
+  building a JSON string per call costs more than passing a pointer. It
+  is the one workload where layer C still costs more than C (+17%,
+  about 6 µs per call). `predict_dense` skips the DMatrix entirely; on
+  a 100k-row batch it is about three times cheaper than building a
+  DMatrix and calling `predict` (W9 against W5-style construction plus
+  W3), but single-row `predict_dense` is not in the grid.
+- **W1, tiny training**, looked 33% slower than C on a laptop. On a
+  server with pinned threads the layers were tied; not pinning alone
+  moved W1 by 20%. Pinning is now part of the regime.
+- **W4 against Python** included Python's per-element random-number
+  generation inside the timer, about half of Python's time. The rows
+  are now generated before the timer in every layer.
 
 ## 7. Adding a binding
 

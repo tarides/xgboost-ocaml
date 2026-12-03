@@ -75,7 +75,7 @@ let curve  = Xgboost.Eval.roc ~predictions:preds ~labels in
 
 `Xgboost.Cv.k_fold` runs k-fold cross validation. Pass
 `?group_ids` to keep rows that share a group in the same fold
-(cluster-coherent splitting):
+(group-coherent splitting):
 
 ```ocaml
 let create_booster ~dtrain =
@@ -109,46 +109,38 @@ Xgboost.DMatrix.with_
 
 ## Performance
 
-Wall-clock benchmark of the same workloads in three implementations:
-the pure-C reference, the OCaml binding, and Python xgboost (3.0.0
-from PyPI). All numbers are min-of-N milliseconds on a 16-core x86_64
-machine with `OMP_NUM_THREADS=4`. Methodology and the full grid live
-in [bench/README.md](bench/README.md); per-phase historical numbers in
-[BENCH.md](BENCH.md).
+Wall-clock benchmark of the same workloads in the pure-C reference, the
+OCaml binding (its public API, layer C), and Python xgboost 3.0.0. All
+numbers are min-of-N milliseconds on a benchmark server (AMD EPYC
+7502P) with `OMP_NUM_THREADS=4` pinned to four cores; Phase 8 in
+[BENCH.md](BENCH.md) has the full grid (including the raw-bindings layer), the setup, and
+the exact sizes. Methodology is in [bench/README.md](bench/README.md).
 
 | Workload | C ref | OCaml | Python | OCaml/C | OCaml/Python |
 |----------|------:|------:|-------:|--------:|-------------:|
-| W1 train tiny — 1k×50, 100 iters reg                |  135 ms |  179 ms |  146 ms | +33% | +23% |
-| W2 train — 100k×50, 30 iters logistic hist          |  434 ms |  458 ms |  434 ms | +6% | +6% |
-| W3 batch predict 100k                                |  13.4 ms |  11.8 ms |  11.8 ms | **−12%** | tied |
-| W4 online predict — 10k single-row in tight loop    |  353 ms |  526 ms | 2611 ms | +49% | **−80% (5× faster)** |
-| W5 DMatrix-from-dense 100k×100                      |   41 ms |   38 ms |   43 ms | **−7%** | **−12%** |
-| W6 DMatrix-from-CSR 100k×100, 5% density            |   4.0 ms |   5.0 ms |   3.3 ms | +25% | +52% |
-| W7 streaming construction, 100k in 10 batches        |  n/a    |  45.2 ms |  n/a   | (OCaml only) | |
-| W9 in-place predict 100k×50                          |  n/a    |  18.0 ms |  n/a   | (OCaml only) | |
+| W1 train tiny — 1k×50, 100 iters reg              | 175.4 ms | 176.7 ms | 178.2 ms | +0.7% | −0.9% |
+| W2 train — 100k×50, 30 iters logistic hist        | 446.1 ms | 446.2 ms | 447.0 ms | +0.0% | −0.2% |
+| W3 batch predict 100k×50 (DMatrix already built)  |  19.5 ms |  19.4 ms |  19.5 ms | −0.7% | −0.3% |
+| W4 online predict — 10k single rows, DMatrix each |  510 ms  |  595 ms  | 2587 ms  | +16.7% | −77% |
+| W5 DMatrix from dense 100k×100                    |  96.3 ms |  96.3 ms |  98.0 ms | +0.0% | −1.8% |
+| W6 DMatrix from CSR 100k×100, 5% density          |  5.47 ms |  5.54 ms |  6.01 ms | +1.3% | −7.8% |
+| W7 streaming construction, 100k in 10 batches     |  n/a     |  63.1 ms |  n/a     | (OCaml only) | |
+| W9 `predict_dense` 100k×50                        |  n/a     |  21.0 ms |  n/a     | (OCaml only) | |
 
 **Headline:**
-- We **tie or beat the C reference** on every training and batch
-  workload — binding overhead is single-digit percent and within
-  run-to-run noise (W2, W3, W5, W6).
-- We **beat Python by 5× on online single-row prediction** (W4) —
-  Python's per-iteration interpreter cost dominates that workload.
-- We **beat the C reference and Python on dense DMatrix
-  construction** (W5: 38 ms vs C-ref 41 ms, Python 43 ms) — the
-  binding's `of_bigarray2` and `of_csr` use the modern
-  `__array_interface__`-based libxgboost entry points
-  (`XGDMatrixCreateFromDense`, `XGDMatrixCreateFromCSR`) which are
-  ~30–35% faster than the deprecated `XGDMatrixCreateFromMat` /
-  `CSREx` paths inside libxgboost itself.
-- W4 carries one regression worth knowing about: building a fresh
-  DMatrix per single-row predict in a tight loop now pays per-call
-  JSON `__array_interface__` construction. For online inference loops,
-  use `Booster.predict_dense` — it bypasses DMatrix entirely. For
-  batch predict, the existing `predict` path remains the fastest.
+- On training, batch prediction and DMatrix construction (W1, W2, W3,
+  W5, W6), the binding is within 1.3% of the C reference, and level
+  with or faster than Python (up to 7.8%, on W6).
+- Online single-row prediction through a fresh DMatrix per row (W4) is
+  the one workload where the binding costs more than C: +16.7%, about
+  6 µs per call. Python is 4.3× slower than the binding there.
+- To predict on fresh data, `Booster.predict_dense` skips the DMatrix:
+  21 ms for a 100k×50 batch, against about 68 ms for building a DMatrix
+  (48 ms) and calling `predict` (19.4 ms). Use `predict` when the same
+  DMatrix is predicted on repeatedly.
 
 **Reproducing.** `make -C bin/c_reference && opam exec -- dune build
-bench` then run the harnesses with the same `--workload`/`--rows`/
-`--cols`/`--iters`/`--repeat` flags across all three. See
+bench && sh bench/grid.sh` runs the whole grid as above. See
 [bench/README.md](bench/README.md) for the canonical regime.
 
 ## Installation
@@ -519,10 +511,10 @@ it's on a hot path. The plan-vs-reality audit lives in
 ## AI disclosure
 
 Most of this binding — code, tests, benchmarks, and documentation —
-was drafted by Claude (Anthropic's Opus 4.7 model, 1M-context build)
-under direct human direction. The
-`Co-Authored-By: Claude Opus 4.7 (1M context)` trailer on each commit
-message marks the AI involvement.
+was drafted by Claude (Anthropic's models) under direct human
+direction. The `Co-Authored-By: Claude …` trailer on each commit
+message marks the AI involvement and names the model used for that
+commit.
 
 Every design decision was reviewed by the human maintainer before
 landing, and the test suite (alcotest + qcheck properties +

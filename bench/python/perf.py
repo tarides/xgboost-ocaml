@@ -138,18 +138,17 @@ def run_W3(opts):
 def run_W4(opts):
     bst, _, _, _ = _train_binary(opts.rows, opts.cols, opts.iters, opts.seed)
     n_pred = min(opts.rows, 100_000)
-    state = np.array([opts.seed ^ 0xA5A5A5A5], dtype=np.uint32)
-    prow = np.empty((1, opts.cols), dtype=np.float32)
+    # Row 0 is the warm-up row; rows 1..n_pred are predicted in the timed
+    # loop. Generated up front so the timed region holds no PRNG work
+    # (in Python the per-element PRNG alone costs about as much as the
+    # predictions).
+    prows = _gen_dense(n_pred + 1, opts.cols, opts.seed ^ 0xA5A5A5A5)
     # warmup
-    for c in range(opts.cols):
-        prow[0, c] = _xs32_uniform(state)
-    bst.predict(xgb.DMatrix(prow, missing=float("nan")))
+    bst.predict(xgb.DMatrix(prows[0:1], missing=float("nan")))
     sink = 0.0
     t0 = time.perf_counter_ns()
-    for _ in range(n_pred):
-        for c in range(opts.cols):
-            prow[0, c] = _xs32_uniform(state)
-        d1 = xgb.DMatrix(prow, missing=float("nan"))
+    for i in range(1, n_pred + 1):
+        d1 = xgb.DMatrix(prows[i : i + 1], missing=float("nan"))
         out = bst.predict(d1)
         sink += float(out[0])
     elapsed = time.perf_counter_ns() - t0
