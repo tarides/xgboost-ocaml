@@ -1,16 +1,106 @@
 # Benchmark results
 
-Headline numbers for `xgboost-ocaml` measured on the development host
-(16-core x86_64, 15 GB RAM, no GPU, libxgboost 3.0.0 CPU-only build,
-`OMP_NUM_THREADS=4`). All numbers are min-of-N wall-clock milliseconds.
-The grid spec, methodology, and reproduction recipe live in
-[`bench/README.md`](bench/README.md).
+Benchmark numbers for `xgboost-ocaml`, newest first. Phases 7 and 8
+ran on a dedicated benchmark server; Phases 2–6 ran unpinned on a
+16-thread laptop (15 GB RAM) and are kept for history. All numbers are
+min-of-N wall-clock milliseconds, CPU only. The grid spec, methodology,
+and reproduction recipe live in [`bench/README.md`](bench/README.md).
+
+## Phase 8 (full grid on the benchmark server, pinned threads) — current
+
+Re-measures the W1–W9 grid on all four layers after issue #30 found
+README and BENCH.md claims that contradicted their own tables, and a
+W1 slowdown (C 135 ms vs OCaml 179 ms in Phase 6) that nothing
+explained.
+
+Setup: AMD EPYC 7502P (32 cores / 64 threads), 512 GB RAM, Ubuntu
+24.04, system libxgboost 3.0.0, cc 13.3, OCaml 5.3.0, dune 3.23.1,
+ctypes 0.24.0; Python 3.12.3 with xgboost 3.0.0 (its bundled
+libxgboost), numpy 2.4.4, scipy 1.17.1. `OMP_NUM_THREADS=4`, pinned
+to cores 0–3 with `taskset`. `sh bench/grid.sh`: three rounds, each
+cell `--repeat 5 --warmup 2`, layers interleaved within a round.
+Reported: the lowest min over the three rounds. Sizes:
+
+| Workload | Flags |
+|----------|-------|
+| W1 | defaults (1k × 50, 100 iters, `reg:squarederror`) |
+| W2, W3, W9 | `--rows 100000 --cols 50 --iters 30` (`binary:logistic`, `hist`, depth 6) |
+| W4 | `--rows 10000 --cols 50 --iters 30` (10k single-row predicts) |
+| W5, W6 | defaults (100k × 100; W6 at 5% density) |
+| W7 | `--rows 100000 --cols 50 --iters 10` (10 batches) |
+
+| Workload | C ref | Layer B | Layer C | Python | Layer C / C | Layer C / Python |
+|----------|------:|--------:|--------:|-------:|------------:|-----------------:|
+| W1 train 1k×50, 100 iters             | 175.4 | 176.8 | 176.7 |  178.2 | +0.7% | −0.9% |
+| W2 train 100k×50, 30 iters            | 446.1 | 445.8 | 446.2 |  447.0 | +0.0% | −0.2% |
+| W3 batch predict 100k×50              |  19.5 |  19.3 |  19.4 |   19.5 | −0.7% | −0.3% |
+| W4 online predict, 10k single rows    | 509.7 | 530.5 | 594.9 | 2587.0 | +16.7% | −77% (Python 4.3× slower) |
+| W5 DMatrix from dense 100k×100        |  96.3 |  96.4 |  96.3 |   98.0 | +0.0% | −1.8% |
+| W6 DMatrix from CSR 100k×100, 5%      |  5.47 |  5.65 |  5.54 |   6.01 | +1.3% | −7.8% |
+| W7 streaming construction, 10 batches |   n/a |   n/a |  63.1 |    n/a | | |
+| W9 `predict_dense` 100k×50            |   n/a |   n/a |  21.0 |    n/a | | |
+
+Each cell's per-round minimum stayed within 1.2% across the three
+rounds, except W6 (about 5.5 ms per run): layer B 2.9%, layer C 3.9%,
+Python 17%. W6 is diagnostic only, so it gates nothing. W3's C,
+layer B and layer C cells come from a second three-round run after
+the layer-B harness fix below; the other cells are from the first.
+
+**Gates** (bench/README.md: layer C under 10% over C for W1/W2,
+under 30% for W3/W4): all met. W1 +0.7%, W2 +0.0%, W3 −0.7%,
+W4 +16.7%.
+
+**W1 is not a regression.** The three layers are tied at 1, 4 and
+16 threads, pinned or not (W1, min of 10, ms):
+
+| Threads | Pinned | C ref | Layer B | Layer C |
+|--------:|--------|------:|--------:|--------:|
+|  1 | yes | 522.6 | 525.4 | 523.0 |
+|  4 | yes | 175.9 | 176.7 | 178.1 |
+|  4 | no  | 209.9 | 210.6 | 209.9 |
+| 16 | yes | 105.0 | 108.1 | 108.2 |
+
+Pinning alone moves W1 by about 20% at 4 threads, the size of the
+gap Phase 6 reported. Phase 6 ran unpinned on a laptop, so its
+135 vs 179 ms most likely came from thread placement there, not from
+the binding (not re-measured on that laptop). (C and layer B build W1–W4's
+DMatrices with `XGDMatrixCreateFromMat`, layer C with
+`XGDMatrixCreateFromDense`; the tie shows that makes no difference
+to training.)
+
+**W4 is the one workload with a real layer-C cost**, +16.7% over C and
++12% over layer B, about 6 µs per single-row predict. Per call, layer C
+builds the DMatrix through a JSON `__array_interface__` string
+(`XGDMatrixCreateFromDense`) where C and layer B call
+`XGDMatrixCreateFromMat`, and it also allocates a finalised record and
+copies the one-element result. This run does not separate those
+costs.
+
+**Harness changes in this phase** (all four layers where relevant):
+
+- W4 generated each row with the xorshift PRNG inside the timed loop.
+  That is nearly free in C and OCaml but not in Python: on this server
+  the old harness gave Python 4 600 ms, of which 2 100 ms was the PRNG
+  alone. The rows are now generated before the timer, and each
+  DMatrix is built from a row of that buffer. The "5×" / "7×" Python
+  ratios of Phases 4 and 6 were inflated by this.
+- Layer B's W3 summed the 100k predictions with a ctypes dereference
+  per element, about 2 ms, which showed as a +9% layer-B overhead. It
+  now reads them through a Bigarray view, as layer C does.
+
+**`predict` vs `predict_dense` (W3 vs W9).** W3 times only the
+predict call: its DMatrix is built before the timer. Building a
+100k×50 DMatrix takes 48.0 ms (C) / 48.3 ms (layer C) here, so a
+one-off batch through `predict` costs about 48 + 19.4 ≈ 68 ms,
+against 21.0 ms for `predict_dense`. `predict` is only faster when the
+same DMatrix is predicted on repeatedly. Phase 3's "predict via
+DMatrix is slightly faster" compared the two without that
+construction cost.
 
 ## Phase 7 (scale validation) — current
 
-Validates that the binding survives at the data sizes downstream
-blockchain pipelines need (50–80 M rows × ~36 cols, see
-`tarides/BlockSci`#67 / #71). Single-shot run, not a perf gate.
+Validates that the binding survives at 50–80 M rows × ~36 cols.
+Single-shot run, not a perf gate.
 
 Run on a dedicated benchmark server (AMD EPYC 7502P 32c/64t,
 512 GB RAM, 2× 894 GB NVMe RAID, Ubuntu 24.04, libxgboost 3.0.0
@@ -26,22 +116,23 @@ batches for 50 M (external memory via `DMatrix.of_iterator
 | 10 M  |   36 | `of_csr` (in-memory)       |  1 175 ms | 2.94 GiB |      3 865 ms |             1.5 ms |  n/a          |
 | 50 M  |   36 | `of_iterator ~cache_prefix`| 47 987 ms | 0.70 GiB |     33 687 ms |             1.5 ms |  17.72 GiB    |
 
-**Verdict — scales linearly to 50 M rows; recommended for that
-workload.** From 1 M → 10 M (in-memory CSR), construction is ~9× for
-10× rows and one round of training is ~8.3× — sublinear, consistent
-with OpenMP overhead amortising at scale. From 10 M → 50 M (switching
-to external memory), construction goes 1.18 s → 48 s (≈ 40×) — that's
-the one-time cost of hashing every batch through to the on-disk cache.
-But training one round goes 3.86 s → 33.7 s (≈ 8.7× for 5× rows),
-i.e. libxgboost streams from the cache near-linearly with row count.
+**Verdict — 50 M rows fit in under 1 GiB of RAM with external
+memory, at a time cost well above linear.** From 1 M → 10 M
+(in-memory CSR), construction is ~9× for 10× rows and one round of
+training is ~8.3×: slightly sublinear, consistent with OpenMP
+overhead amortising at scale. From 10 M → 50 M, which also switches
+from in-memory to external memory, 5× the rows cost ≈ 8.7× in
+training (3.86 s → 33.7 s per round) and ≈ 40× in construction
+(1.18 s → 48 s, the one-time cost of writing every batch through to
+the on-disk cache). Those two effects are not separated here: this
+run has no in-memory 50 M point, and no external-memory 10 M point.
 
-The big result is that the streaming iterator with `cache_prefix`
-keeps **RSS under 1 GiB at 50 M rows** — peak observed 0.70 GiB —
-versus a projected ~14 GiB had the same data been loaded in-memory
-(extrapolated from the 10 M / 2.94 GiB working set). Disk usage at
-peak was 17.72 GiB on NVMe, freed when the DMatrix is dropped.
-External memory mode is the right path for the Möser-Narayanan
-reproduction at 50 M+ rows.
+The streaming iterator with `cache_prefix` keeps **RSS under 1 GiB
+at 50 M rows** (peak observed 0.70 GiB), versus a projected ~14 GiB
+had the same data been loaded in-memory (extrapolated from the
+10 M / 2.94 GiB working set). Disk usage at peak was 17.72 GiB on
+NVMe, freed when the DMatrix is dropped. External memory is the path
+to use at 50 M+ rows when RAM is the constraint.
 
 `predict_dense` on a 100 k held-out matrix is independent of training
 row count (the model is the same depth-6 hist booster regardless), so
@@ -53,7 +144,7 @@ opam exec -- dune exec bench/xgboost/perf_scale.exe -- --all \
   --cache-prefix /var/tmp/xgb-cache/ext --batch-rows 1000000 --verbose
 ```
 
-## Phase 3 (streaming + in-place predict) — current
+## Phase 3 (streaming + in-place predict) — superseded by Phase 8
 
 Streaming iterator and in-place predict added:
 - `Xgboost.DMatrix.of_iterator ~next ~reset ()` builds a DMatrix by
@@ -86,7 +177,7 @@ W7 streaming overhead is ~6 ms per batch on the dev box, dominated by
 the per-batch slice-copy in the bench harness (synthetic; real
 streaming use would already have batches in their own Bigarrays).
 
-## Phase 6 (of_bigarray2 modernisation, C ref also modernised) — current
+## Phase 6 (of_bigarray2 modernisation, C ref W5/W6 modernised) — superseded by Phase 8
 
 After Phase 5 closed the W6 gap by migrating `Xgboost.DMatrix.of_csr`
 to `XGDMatrixCreateFromCSR`, the bench grid showed Python beating the
@@ -100,11 +191,12 @@ deprecated `XGDMatrixCreateFromMat` while Python uses the modern
 | W6 CSR   |  5.78 ms (`CSREx`)    |  3.85 ms (`FromCSR`)  |
 
 The legacy paths in libxgboost 3.0 are ~30–35% slower than the
-modern ones. Both bin/c_reference/perf.c and bench/bindings/perf.ml
-now use the modern entry points by default; the binding's
+modern ones. bin/c_reference/perf.c and bench/bindings/perf.ml now use
+the modern entry points for W5 and W6 (W1–W4 still build their DMatrices
+with `XGDMatrixCreateFromMat`); the binding's
 `Xgboost.DMatrix.of_bigarray2` was migrated alongside.
 
-**Updated W1–W6 grid (everyone on the modern API):**
+**Updated W1–W6 grid (W5/W6 on the modern API in every layer):**
 
 | Workload | C ref | OCaml (raw) | OCaml | Python |
 |----------|------:|------------:|------:|-------:|
@@ -128,7 +220,7 @@ predict the existing `predict` path is fastest. The W4 benchmark
 intentionally measures the worst-case "loop with DMatrix per call"
 pattern.
 
-## Phase 5 (of_csr modernisation) — current
+## Phase 5 (of_csr modernisation) — superseded by Phase 8
 
 `Xgboost.DMatrix.of_csr` switched from the legacy
 `XGDMatrixCreateFromCSREx` (which requires per-element copy of int32
@@ -164,7 +256,7 @@ The same modernisation applied to `DMatrix.of_bigarray2` (currently
 using `XGDMatrixCreateFromMat`) would close the W5 gap against
 Python (W5 OCaml: 76 ms; Python: 56 ms). Deferred.
 
-## Phase 4 (post-W3 memcpy fix) — current
+## Phase 4 (post-W3 memcpy fix) — superseded by Phase 8
 
 `--repeat 3-5 --warmup 1-2`, `OMP_NUM_THREADS=4`, all min-of-N ms.
 Python peer = `xgboost==3.0.0` from PyPI in `bench/python/.venv/`.
@@ -178,7 +270,8 @@ Python peer = `xgboost==3.0.0` from PyPI in `bench/python/.venv/`.
 | W5 DMatrix-from-dense 100k×100                 |  67.9 |   65.5  |   ~67   |   43.7 |  ≈0%        | +53% (Py wins) |
 | W6 DMatrix-from-CSR 100k×100, 5% density       |   6.0 |    6.7  |   ~7    |    3.2 |  ≈+15%      | +118% (Py wins) |
 
-**Phase-2 perf gates: all met.**
+**Phase-2 perf gates: all met at Phase 4** (Phase 6 on the same host
+missed W1 and W4; Phase 8 re-measured both on a quieter machine).
 - Heavy training (W1, W2) target: <10%. Achieved +4% / +7%.
 - Prediction (W3, W4) target: <30%. Achieved +4% / +13%.
 
@@ -251,15 +344,12 @@ driven fix above closed it.
 
 ```sh
 make -C bin/c_reference                                  # C reference
-opam exec -- dune build                                  # OCaml layers
-
-# Per-workload three-way comparison (warm cache, 4 threads)
-OMP_NUM_THREADS=4 ./bin/c_reference/perf --workload W3 --repeat 5 --warmup 2
-OMP_NUM_THREADS=4 dune exec bench/bindings/perf.exe -- --workload W3 --repeat 5 --warmup 2
-OMP_NUM_THREADS=4 dune exec bench/xgboost/perf.exe  -- --workload W3 --repeat 5 --warmup 2
+opam exec -- dune build bench                            # OCaml layers
+sh bench/grid.sh                                         # Phase 8 grid
 ```
 
-Variance is dominated by OpenMP scheduling jitter; `OMP_NUM_THREADS=4`
-gives stable min-of-N within ~3% on the dev host. `OMP_NUM_THREADS=1`
-is even tighter (<1%) but slower in absolute terms. See
+Variance is dominated by where the OpenMP threads land. Phases 2–6
+ran unpinned on a laptop; Phase 8 showed that pinning alone changes
+W1 by about 20% at 4 threads, so pin the threads (`bench/grid.sh`
+does) and compare layers only within one run of the grid. See
 `bench/README.md` for the canonical regime.

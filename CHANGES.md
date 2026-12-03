@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Benchmarks re-measured on a server with pinned threads (BENCH.md
+  Phase 8, issue #30). The W1 gap reported in Phase 6 (+33% over C)
+  does not reproduce: the layers are tied, and thread placement alone
+  moves W1 by 20%. Layer C is within 1.3% of C everywhere except W4
+  (+16.7%).
+- Bench harnesses: W4 now generates its rows before the timer (Python's
+  per-element generator was about half of its W4 time); layer B's W3
+  reads predictions through a Bigarray instead of one ctypes
+  dereference per element; buffers are pinned with a never-inlined
+  `keep_alive` instead of `ignore (Sys.opaque_identity _)`, which
+  OCaml < 4.13 deletes. New `bench/grid.sh` runs the whole grid pinned.
+- README and BENCH.md claims corrected to match their numbers: the
+  scale-validation verdict, the performance headline, the perf-gate
+  status, superseded phases labelled as such, and the AI-disclosure
+  line no longer names one model.
+
 ## 0.3.0 (2026-11-09)
 
 - Require `dune >= 3.23` (was `>= 3.18`). The two-library provider

@@ -293,8 +293,7 @@ module Cv : sig
       [features] and [labels] must have matching length. If
       [group_ids] is supplied (same length as [labels]), rows sharing
       a group id are kept in the same fold (greedy balance across
-      folds; cluster-coherent splitting in the Möser-Narayanan
-      sense). [seed] (default a fixed constant) controls the
+      folds). [seed] (default a fixed constant) controls the
       deterministic shuffle of rows or groups.
 
       [create_booster ~dtrain] receives the per-fold training

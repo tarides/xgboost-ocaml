@@ -293,14 +293,16 @@ static uint64_t run_W4(const opts *o) {
 
   size_t n_pred = (o->rows < 100000 ? o->rows : 100000);
   xs32 s = o->seed ^ 0xA5A5A5A5u;
-  float *prow = malloc(o->cols * sizeof(float));
-  if (!prow) { fprintf(stderr, "W4: oom\n"); abort(); }
+  /* Row 0 is the warm-up row; rows 1..n_pred are predicted in the timed
+     loop. Generated up front so the timed region holds no PRNG work. */
+  float *prows = malloc((n_pred + 1) * o->cols * sizeof(float));
+  if (!prows) { fprintf(stderr, "W4: oom\n"); abort(); }
+  gen_dense(prows, n_pred + 1, o->cols, &s);
 
   /* warm: prebuild one DMatrix and predict to ensure caches are hot */
-  for (size_t c = 0; c < o->cols; ++c) prow[c] = xs32_uniform(&s);
   {
     DMatrixHandle d1 = NULL;
-    XGB_OK(XGDMatrixCreateFromMat(prow, 1, (bst_ulong)o->cols, NAN, &d1));
+    XGB_OK(XGDMatrixCreateFromMat(prows, 1, (bst_ulong)o->cols, NAN, &d1));
     bst_ulong ol = 0; const float *o1 = NULL;
     XGB_OK(XGBoosterPredict(booster, d1, 0, 0, 0, &ol, &o1));
     XGB_OK(XGDMatrixFree(d1));
@@ -310,7 +312,7 @@ static uint64_t run_W4(const opts *o) {
   bench_timer t;
   timer_start(&t);
   for (size_t i = 0; i < n_pred; ++i) {
-    for (size_t c = 0; c < o->cols; ++c) prow[c] = xs32_uniform(&s);
+    const float *prow = prows + (i + 1) * o->cols;
     DMatrixHandle d1 = NULL;
     XGB_OK(XGDMatrixCreateFromMat(prow, 1, (bst_ulong)o->cols, NAN, &d1));
     bst_ulong ol = 0;
@@ -324,7 +326,7 @@ static uint64_t run_W4(const opts *o) {
 
   XGB_OK(XGDMatrixFree(dtrain));
   XGB_OK(XGBoosterFree(booster));
-  free(prow);
+  free(prows);
   return ns;
 }
 
